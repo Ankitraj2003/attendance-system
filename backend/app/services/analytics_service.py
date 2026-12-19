@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_, case
 
 from app.models import AttendanceRecord, Employee, LeaveRequest, WorkSchedule, Holiday
-from app.services.attendance_service import get_company_tz, get_current_company_date_and_time
+from app.services.attendance_service import get_company_tz, get_current_company_date_and_time, ensure_utc
 
 class AnalyticsService:
     @staticmethod
@@ -356,8 +356,8 @@ class AnalyticsService:
 
             if rec:
                 status = rec.attendance_classification
-                check_in = rec.check_in_timestamp.isoformat() if rec.check_in_timestamp else None
-                check_out = rec.check_out_timestamp.isoformat() if rec.check_out_timestamp else None
+                check_in = ensure_utc(rec.check_in_timestamp).isoformat() if rec.check_in_timestamp else None
+                check_out = ensure_utc(rec.check_out_timestamp).isoformat() if rec.check_out_timestamp else None
                 duration = rec.recorded_working_duration
                 is_incomplete = rec.is_incomplete
                 is_late = rec.is_late

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import Base, engine, get_db, SessionLocal
 from app.seed import seed_database
-from app.services.attendance_service import AttendanceService
+from app.services.attendance_service import AttendanceService, ensure_utc
 from app.services.event_service import broadcaster
 from app.routers import (
     auth, attendance, leaves, employees, 
@@ -23,18 +23,18 @@ from app.routers import (
 logger = logging.getLogger("hrms.security")
 logging.basicConfig(level=logging.INFO)
 
-def _run_auto_checkout_sweep() -> list[dict]:
+def _run_auto_checkout_sweep(now_utc=None) -> list[dict]:
     """Run one synchronous auto-checkout sweep and extract SSE payloads before closing."""
     db = SessionLocal()
     db.expire_on_commit = False
     try:
-        updated = AttendanceService.auto_checkout_overdue_records(db)
+        updated = AttendanceService.auto_checkout_overdue_records(db, now_utc=now_utc)
         return [
             {
                 "employee_id": r.employee_id,
                 "name": r.employee.name if r.employee else r.employee_id,
                 "department": r.employee.department if r.employee else "",
-                "time": r.check_out_timestamp.isoformat() if r.check_out_timestamp else None,
+                "time": ensure_utc(r.check_out_timestamp).isoformat() if r.check_out_timestamp else None,
                 "duration": r.recorded_working_duration,
                 "auto_checkout": True,
             }

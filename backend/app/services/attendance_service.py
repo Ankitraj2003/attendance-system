@@ -1,7 +1,7 @@
 from datetime import datetime, date, time, timezone, timedelta
 from typing import Optional, Tuple, Dict, Any, List
 from zoneinfo import ZoneInfo
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, selectinload
 from fastapi import HTTPException, status
 import json
 
@@ -18,23 +18,29 @@ def get_company_tz():
         except Exception:
             return timezone(timedelta(hours=5, minutes=30))
 
-AUTO_CHECKOUT_TIME = time(20, 0)
+AUTO_CHECKOUT_TIME = time(settings.AUTO_CHECKOUT_HOUR, settings.AUTO_CHECKOUT_MINUTE)
+
+def ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize any datetime to timezone-aware UTC; naive values from SQLite are treated as UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 def get_current_company_date_and_time() -> Tuple[date, datetime]:
     tz = get_company_tz()
-    local_now = datetime.now(tz)
-    return local_now.date(), datetime.now(timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    return now_utc.astimezone(tz).date(), now_utc
 
 def calculate_working_hours(check_in: datetime, check_out: datetime) -> float:
     if not check_in or not check_out:
         return 0.0
-    if check_in.tzinfo is None and check_out.tzinfo is not None:
-        check_in = check_in.replace(tzinfo=check_out.tzinfo)
-    elif check_out.tzinfo is None and check_in.tzinfo is not None:
-        check_out = check_out.replace(tzinfo=check_in.tzinfo)
-    if check_out <= check_in:
+    cin_utc = ensure_utc(check_in)
+    cout_utc = ensure_utc(check_out)
+    if cout_utc <= cin_utc:
         return 0.0
-    diff = check_out - check_in
+    diff = cout_utc - cin_utc
     return round(diff.total_seconds() / 3600.0, 2)
 
 def check_lateness(check_in_local: datetime, schedule: Optional[WorkSchedule]) -> bool:
@@ -143,39 +149,43 @@ class AttendanceService:
         db: Session,
         now_utc: Optional[datetime] = None,
         employee_id: Optional[str] = None,
+        effective_date: Optional[date] = None,
     ) -> List[AttendanceRecord]:
-        """Automatically check out open check-in records at 20:00 IST for employees who forgot to check out."""
+        """Automatically check out open check-in records at 20:00 IST for effective_date and future days only."""
         tz = get_company_tz()
-        current_utc = now_utc or datetime.now(timezone.utc)
-        if current_utc.tzinfo is None:
-            current_utc = current_utc.replace(tzinfo=timezone.utc)
+        current_utc = ensure_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
         local_now = current_utc.astimezone(tz)
         curr_date = local_now.date()
-        max_date = curr_date if local_now.time() >= AUTO_CHECKOUT_TIME else (curr_date - timedelta(days=1))
+        eff_date = effective_date or settings.AUTO_CHECKOUT_EFFECTIVE_DATE
+        cutoff_t = time(settings.AUTO_CHECKOUT_HOUR, settings.AUTO_CHECKOUT_MINUTE)
+        max_date = curr_date if local_now.time() >= cutoff_t else (curr_date - timedelta(days=1))
 
+        if max_date < eff_date:
+            return []
+
+        # Use selectinload (no LEFT OUTER JOIN) + of=AttendanceRecord so PostgreSQL allows FOR UPDATE SKIP LOCKED.
         query = db.query(AttendanceRecord).options(
-            joinedload(AttendanceRecord.employee).joinedload(Employee.schedule)
+            selectinload(AttendanceRecord.employee).selectinload(Employee.schedule)
         ).filter(
             AttendanceRecord.check_in_timestamp.isnot(None),
             AttendanceRecord.check_out_timestamp.is_(None),
+            AttendanceRecord.attendance_date >= eff_date,
             AttendanceRecord.attendance_date <= max_date,
             AttendanceRecord.attendance_classification.notin_(["ABSENT", "ON_LEAVE"]),
         )
         if employee_id:
             query = query.filter(AttendanceRecord.employee_id == employee_id)
 
-        open_records = query.with_for_update(skip_locked=True).all()
+        open_records = query.with_for_update(of=AttendanceRecord, skip_locked=True).all()
         if not open_records:
             return []
 
         updated: List[AttendanceRecord] = []
         for record in open_records:
-            cutoff_local = datetime.combine(record.attendance_date, AUTO_CHECKOUT_TIME, tzinfo=tz)
+            cutoff_local = datetime.combine(record.attendance_date, cutoff_t, tzinfo=tz)
             cutoff_utc = cutoff_local.astimezone(timezone.utc)
-            check_in_ts = record.check_in_timestamp
-            if check_in_ts.tzinfo is None:
-                check_in_ts = check_in_ts.replace(tzinfo=timezone.utc)
-            if check_in_ts >= cutoff_utc:
+            check_in_ts = ensure_utc(record.check_in_timestamp)
+            if check_in_ts is None or current_utc < cutoff_utc or check_in_ts >= cutoff_utc:
                 continue
 
             record.check_out_timestamp = cutoff_utc
@@ -196,7 +206,7 @@ class AttendanceService:
                     "check_out_timestamp": cutoff_utc.isoformat(),
                     "recorded_working_duration": record.recorded_working_duration,
                 }),
-                reason="Automatic check-out at 20:00 IST for unclosed check-in",
+                reason=f"Automatic check-out at {cutoff_local.strftime('%H:%M')} IST for unclosed check-in",
             ))
             updated.append(record)
 
@@ -271,97 +281,8 @@ class AttendanceService:
         return record
 
     @staticmethod
-    def add_manual_attendance(
-        db: Session,
-        employee_id: str,
-        attendance_date: date,
-        classification: str,
-        day_type: str,
-        check_in_time: Optional[str],
-        check_out_time: Optional[str],
-        reason: str,
-        admin_actor: str,
-        user_id: int
-    ) -> AttendanceRecord:
-        emp = db.query(Employee).filter(Employee.employee_id == employee_id).first()
-        if not emp:
-            raise HTTPException(status_code=404, detail="Employee not found")
-
-        tz = get_company_tz()
-        check_in_dt = None
-        check_out_dt = None
-
-        if check_in_time and ":" in check_in_time:
-            h, m = map(int, check_in_time.split(":")[:2])
-            check_in_dt = datetime(attendance_date.year, attendance_date.month, attendance_date.day, h, m, tzinfo=tz)
-
-        if check_out_time and ":" in check_out_time:
-            h, m = map(int, check_out_time.split(":")[:2])
-            check_out_dt = datetime(attendance_date.year, attendance_date.month, attendance_date.day, h, m, tzinfo=tz)
-
-        record = db.query(AttendanceRecord).filter(
-            AttendanceRecord.employee_id == employee_id,
-            AttendanceRecord.attendance_date == attendance_date
-        ).first()
-
-        duration = 0.0
-        if check_in_dt and check_out_dt:
-            duration = calculate_working_hours(check_in_dt, check_out_dt)
-
-        is_late = check_lateness(check_in_dt, emp.schedule) if check_in_dt else False
-
-        if record:
-            record.attendance_classification = classification
-            record.day_type = day_type
-            if check_in_dt:
-                record.check_in_timestamp = check_in_dt
-            if check_out_dt:
-                record.check_out_timestamp = check_out_dt
-            if check_in_dt and check_out_dt:
-                record.recorded_working_duration = duration
-            record.is_late = is_late
-            record.is_incomplete = bool(record.check_in_timestamp and not record.check_out_timestamp)
-            record.is_manually_corrected = True
-            record.correction_reason = reason
-            record.corrected_by_user_id = user_id
-        else:
-            record = AttendanceRecord(
-                employee_id=employee_id,
-                attendance_date=attendance_date,
-                attendance_classification=classification,
-                day_type=day_type,
-                check_in_timestamp=check_in_dt,
-                check_out_timestamp=check_out_dt,
-                recorded_working_duration=duration,
-                is_late=is_late,
-                is_incomplete=bool(check_in_dt and not check_out_dt),
-                is_manually_corrected=True,
-                correction_reason=reason,
-                corrected_by_user_id=user_id
-            )
-            db.add(record)
-
-        audit = AuditLog(
-            actor=admin_actor,
-            actor_role="ADMIN",
-            action="MANUAL_ATTENDANCE_ENTRY",
-            entity_type="ATTENDANCE_RECORD",
-            entity_id=f"{employee_id}_{attendance_date}",
-            after_values=json.dumps({
-                "employee_id": employee_id,
-                "date": attendance_date.isoformat(),
-                "status": classification,
-                "duration": duration
-            }),
-            reason=reason
-        )
-        db.add(audit)
-        db.commit()
-        db.refresh(record)
-        return record
-
-    @staticmethod
     def get_today_status(db: Session, employee_id: str) -> Optional[AttendanceRecord]:
+        AttendanceService.auto_checkout_overdue_records(db, employee_id=employee_id)
         current_date, _ = get_current_company_date_and_time()
         return db.query(AttendanceRecord).filter(
             AttendanceRecord.employee_id == employee_id,
@@ -388,8 +309,8 @@ class AttendanceService:
         before_state = {
             "classification": record.attendance_classification,
             "day_type": record.day_type,
-            "check_in": record.check_in_timestamp.isoformat() if record.check_in_timestamp else None,
-            "check_out": record.check_out_timestamp.isoformat() if record.check_out_timestamp else None,
+            "check_in": ensure_utc(record.check_in_timestamp).isoformat() if record.check_in_timestamp else None,
+            "check_out": ensure_utc(record.check_out_timestamp).isoformat() if record.check_out_timestamp else None,
             "duration": record.recorded_working_duration,
         }
 
@@ -398,17 +319,30 @@ class AttendanceService:
         if day_type:
             record.day_type = day_type
         if check_in is not None:
-            record.check_in_timestamp = check_in
+            record.check_in_timestamp = ensure_utc(check_in)
         if check_out is not None:
-            record.check_out_timestamp = check_out
+            record.check_out_timestamp = ensure_utc(check_out)
 
-        if record.check_in_timestamp and record.check_out_timestamp:
-            record.recorded_working_duration = calculate_working_hours(
-                record.check_in_timestamp, record.check_out_timestamp
+        cin_utc = ensure_utc(record.check_in_timestamp)
+        cout_utc = ensure_utc(record.check_out_timestamp)
+        if cin_utc and cout_utc and cout_utc <= cin_utc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Check-out time must be after check-in time."
             )
+
+        tz = get_company_tz()
+        schedule = record.schedule or (record.employee.schedule if record.employee else None)
+        if cin_utc:
+            record.is_late = check_lateness(cin_utc.astimezone(tz), schedule)
+        if cout_utc:
+            record.is_early_departure = check_early_departure(cout_utc.astimezone(tz), schedule)
+
+        if cin_utc and cout_utc:
+            record.recorded_working_duration = calculate_working_hours(cin_utc, cout_utc)
             record.is_incomplete = False
         else:
-            record.is_incomplete = bool(record.check_in_timestamp and not record.check_out_timestamp)
+            record.is_incomplete = bool(cin_utc and not cout_utc)
 
         record.is_manually_corrected = True
         record.correction_reason = reason
@@ -417,8 +351,8 @@ class AttendanceService:
         after_state = {
             "classification": record.attendance_classification,
             "day_type": record.day_type,
-            "check_in": record.check_in_timestamp.isoformat() if record.check_in_timestamp else None,
-            "check_out": record.check_out_timestamp.isoformat() if record.check_out_timestamp else None,
+            "check_in": ensure_utc(record.check_in_timestamp).isoformat() if record.check_in_timestamp else None,
+            "check_out": ensure_utc(record.check_out_timestamp).isoformat() if record.check_out_timestamp else None,
             "duration": record.recorded_working_duration,
         }
 
@@ -457,39 +391,47 @@ class AttendanceService:
             raise HTTPException(status_code=404, detail="Employee not found")
 
         tz = get_company_tz()
-        check_in_dt = None
-        check_out_dt = None
+        check_in_utc = None
+        check_out_utc = None
 
         if check_in_time and ":" in check_in_time:
             h, m = map(int, check_in_time.split(":")[:2])
-            check_in_dt = datetime(attendance_date.year, attendance_date.month, attendance_date.day, h, m, tzinfo=tz)
+            check_in_utc = datetime(attendance_date.year, attendance_date.month, attendance_date.day, h, m, tzinfo=tz).astimezone(timezone.utc)
 
         if check_out_time and ":" in check_out_time:
             h, m = map(int, check_out_time.split(":")[:2])
-            check_out_dt = datetime(attendance_date.year, attendance_date.month, attendance_date.day, h, m, tzinfo=tz)
+            check_out_utc = datetime(attendance_date.year, attendance_date.month, attendance_date.day, h, m, tzinfo=tz).astimezone(timezone.utc)
 
         record = db.query(AttendanceRecord).filter(
             AttendanceRecord.employee_id == employee_id,
             AttendanceRecord.attendance_date == attendance_date
         ).first()
 
-        duration = 0.0
-        if check_in_dt and check_out_dt:
-            duration = calculate_working_hours(check_in_dt, check_out_dt)
+        effective_cin = check_in_utc if check_in_utc is not None else (ensure_utc(record.check_in_timestamp) if record else None)
+        effective_cout = check_out_utc if check_out_utc is not None else (ensure_utc(record.check_out_timestamp) if record else None)
 
-        is_late = check_lateness(check_in_dt, emp.schedule) if check_in_dt else False
+        if effective_cin and effective_cout and effective_cout <= effective_cin:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Check-out time must be after check-in time."
+            )
+
+        duration = calculate_working_hours(effective_cin, effective_cout) if (effective_cin and effective_cout) else 0.0
+        is_late = check_lateness(effective_cin.astimezone(tz), emp.schedule) if effective_cin else False
+        is_early = check_early_departure(effective_cout.astimezone(tz), emp.schedule) if effective_cout else False
 
         if record:
             record.attendance_classification = classification
             record.day_type = day_type
-            if check_in_dt:
-                record.check_in_timestamp = check_in_dt
-            if check_out_dt:
-                record.check_out_timestamp = check_out_dt
-            if check_in_dt and check_out_dt:
+            if check_in_utc is not None:
+                record.check_in_timestamp = check_in_utc
+            if check_out_utc is not None:
+                record.check_out_timestamp = check_out_utc
+            if effective_cin and effective_cout:
                 record.recorded_working_duration = duration
             record.is_late = is_late
-            record.is_incomplete = bool(record.check_in_timestamp and not record.check_out_timestamp)
+            record.is_early_departure = is_early
+            record.is_incomplete = bool(effective_cin and not effective_cout)
             record.is_manually_corrected = True
             record.correction_reason = reason
             record.corrected_by_user_id = user_id
@@ -499,14 +441,16 @@ class AttendanceService:
                 attendance_date=attendance_date,
                 attendance_classification=classification,
                 day_type=day_type,
-                check_in_timestamp=check_in_dt,
-                check_out_timestamp=check_out_dt,
+                check_in_timestamp=check_in_utc,
+                check_out_timestamp=check_out_utc,
                 recorded_working_duration=duration,
                 is_late=is_late,
-                is_incomplete=bool(check_in_dt and not check_out_dt),
+                is_early_departure=is_early,
+                is_incomplete=bool(check_in_utc and not check_out_utc),
                 is_manually_corrected=True,
                 correction_reason=reason,
-                corrected_by_user_id=user_id
+                corrected_by_user_id=user_id,
+                schedule_id=emp.schedule.id if emp.schedule else None,
             )
             db.add(record)
 

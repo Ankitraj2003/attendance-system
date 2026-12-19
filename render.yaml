@@ -27,5 +27,11 @@ services:
         value: Expandit
       - key: COMPANY_TIMEZONE
         value: Asia/Kolkata
+      - key: AUTO_CHECKOUT_HOUR
+        value: "20"
+      - key: AUTO_CHECKOUT_MINUTE
+        value: "0"
+      - key: AUTO_CHECKOUT_EFFECTIVE_DATE
+        value: "2026-12-19"
       - key: ALLOWED_ORIGINS
         sync: false

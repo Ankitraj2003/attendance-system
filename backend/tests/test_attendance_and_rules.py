@@ -388,87 +388,192 @@ def test_individual_employee_dashboard_back_month_history():
     assert bad_res.status_code == 400
 
 
+def test_checkout_timing_utc_and_manual_correction_accuracy(db_session):
+    from app.services.attendance_service import (
+        calculate_working_hours,
+        ensure_utc,
+        get_company_tz,
+    )
+
+    tz = get_company_tz()
+    # Naive UTC check-in (04:30 UTC == 10:00 IST) vs aware IST check-out (19:00 IST == 13:30 UTC)
+    naive_utc_cin = datetime(2026, 12, 20, 4, 30)
+    aware_ist_cout = datetime(2026, 12, 20, 19, 0, tzinfo=tz)
+    assert calculate_working_hours(naive_utc_cin, aware_ist_cout) == 9.0
+
+    login_res = client.post("/api/auth/login", data={"username": "admin", "password": ADMIN_PASSWORD})
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    add_res = client.post(
+        "/api/attendance/records/manual-add",
+        headers=headers,
+        json={
+            "employee_id": "EXP-101",
+            "attendance_date": "2026-05-11",
+            "attendance_classification": "PRESENT",
+            "day_type": "FULL_DAY",
+            "check_in_time": "10:00",
+            "reason": "Missing checkout test seed",
+        },
+    )
+    assert add_res.status_code == 200
+    rec_id = add_res.json()["record_id"]
+
+    # Reject check-out earlier than check-in
+    bad_corr = client.post(
+        f"/api/attendance/records/{rec_id}/correct",
+        headers=headers,
+        json={"check_out_time": "09:30", "reason": "Invalid earlier checkout"},
+    )
+    assert bad_corr.status_code == 400
+
+    # Valid correction to 18:30 IST -> 8.5 hrs, early departure True (shift ends 19:00)
+    ok_corr = client.post(
+        f"/api/attendance/records/{rec_id}/correct",
+        headers=headers,
+        json={"check_out_time": "18:30", "reason": "Verified actual exit at 6:30 PM"},
+    )
+    assert ok_corr.status_code == 200
+
+    rec = db_session.query(AttendanceRecord).filter(AttendanceRecord.id == rec_id).first()
+    db_session.refresh(rec)
+    assert rec.recorded_working_duration == 8.5
+    assert rec.is_incomplete is False
+    assert rec.is_early_departure is True
+    assert ensure_utc(rec.check_out_timestamp).astimezone(tz).strftime("%H:%M") == "18:30"
+
+    dash_res = client.get(
+        "/api/employees/EXP-101/dashboard?start_date=2026-05-01&end_date=2026-05-31",
+        headers=headers,
+    )
+    assert dash_res.status_code == 200
+    may11 = next(r for r in dash_res.json()["attendance_history"] if r["date"] == "2026-05-11")
+    assert may11["check_out"] is not None
+    assert may11["check_out_timestamp"] == may11["check_out"]
+    assert may11["duration"] == 8.5
+
+
 def test_auto_checkout_at_20_00_ist_for_unclosed_employee_only():
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import selectinload
+    from app.config import settings
     from app.database import SessionLocal
     from app.models import AuditLog
-    from app.services.attendance_service import AttendanceService
+    from app.services.attendance_service import AttendanceService, ensure_utc, get_company_tz
+
+    tz = get_company_tz()
+    effective_date = settings.AUTO_CHECKOUT_EFFECTIVE_DATE
+    past_date = effective_date - timedelta(days=1)
+    future_date = effective_date + timedelta(days=1)
+    future_after_cutoff_date = effective_date + timedelta(days=2)
 
     db = SessionLocal()
     rec_ids = []
     try:
+        # Verify the PostgreSQL compiled FOR UPDATE query does NOT use LEFT OUTER JOIN
+        pg_sql = str(
+            db.query(AttendanceRecord)
+            .options(selectinload(AttendanceRecord.employee).selectinload(Employee.schedule))
+            .filter(
+                AttendanceRecord.check_in_timestamp.isnot(None),
+                AttendanceRecord.check_out_timestamp.is_(None),
+                AttendanceRecord.attendance_date >= effective_date,
+            )
+            .with_for_update(of=AttendanceRecord, skip_locked=True)
+            .statement.compile(dialect=postgresql.dialect())
+        )
+        assert "FOR UPDATE" in pg_sql
+        assert "LEFT OUTER JOIN" not in pg_sql
+
         # Clean up any leftover records on these test dates
         db.query(AttendanceRecord).filter(
             AttendanceRecord.employee_id.in_(["EXP-101", "EXP-104"]),
-            AttendanceRecord.attendance_date.in_([date(2025, 11, 10), date(2025, 11, 12)])
+            AttendanceRecord.attendance_date.in_([past_date, effective_date, future_date, future_after_cutoff_date])
         ).delete(synchronize_session=False)
         db.commit()
 
-        # 1. Open check-in at 10:00 IST (04:30 UTC) on 2025-11-10 for EXP-101
+        # 0. Previous day open check-in (MUST NOT be modified by auto-checkout)
+        rec_past = AttendanceRecord(
+            employee_id="EXP-101",
+            attendance_date=past_date,
+            attendance_classification="PRESENT",
+            day_type="FULL_DAY",
+            check_in_timestamp=datetime(past_date.year, past_date.month, past_date.day, 10, 0, tzinfo=tz).astimezone(timezone.utc),
+            check_out_timestamp=None,
+            recorded_working_duration=None,
+            is_late=False,
+            is_early_departure=False,
+            is_incomplete=True,
+        )
+        # 1. Open check-in at 10:00 IST on future_date for EXP-101
         rec_open = AttendanceRecord(
             employee_id="EXP-101",
-            attendance_date=date(2025, 11, 10),
+            attendance_date=future_date,
             attendance_classification="PRESENT",
             day_type="FULL_DAY",
-            check_in_timestamp=datetime(2025, 11, 10, 4, 30, tzinfo=timezone.utc),
+            check_in_timestamp=datetime(future_date.year, future_date.month, future_date.day, 10, 0, tzinfo=tz).astimezone(timezone.utc),
             check_out_timestamp=None,
             recorded_working_duration=None,
             is_late=False,
             is_early_departure=False,
             is_incomplete=True,
         )
-        # 2. Open check-in at 20:30 IST (15:00 UTC) on 2025-11-12 for EXP-101 (after 20:00 IST)
+        # 2. Open check-in at 20:30 IST on future_after_cutoff_date for EXP-101 (after 20:00 IST)
         rec_after_cutoff = AttendanceRecord(
             employee_id="EXP-101",
-            attendance_date=date(2025, 11, 12),
+            attendance_date=future_after_cutoff_date,
             attendance_classification="PRESENT",
             day_type="FULL_DAY",
-            check_in_timestamp=datetime(2025, 11, 12, 15, 0, tzinfo=timezone.utc),
+            check_in_timestamp=datetime(future_after_cutoff_date.year, future_after_cutoff_date.month, future_after_cutoff_date.day, 20, 30, tzinfo=tz).astimezone(timezone.utc),
             check_out_timestamp=None,
             recorded_working_duration=None,
             is_late=False,
             is_early_departure=False,
             is_incomplete=True,
         )
-        db.add_all([rec_open, rec_after_cutoff])
+        db.add_all([rec_past, rec_open, rec_after_cutoff])
         db.commit()
-        db.refresh(rec_open)
-        db.refresh(rec_after_cutoff)
-        rec_ids = [rec_open.id, rec_after_cutoff.id]
+        for r in (rec_past, rec_open, rec_after_cutoff):
+            db.refresh(r)
+        rec_ids = [rec_past.id, rec_open.id, rec_after_cutoff.id]
 
-        # Ensure EXP-104 has no record on 2025-11-10
+        # Ensure EXP-104 has no record on future_date
         assert db.query(AttendanceRecord).filter(
             AttendanceRecord.employee_id == "EXP-104",
-            AttendanceRecord.attendance_date == date(2025, 11, 10)
+            AttendanceRecord.attendance_date == future_date
         ).first() is None
 
-        # 3. Sweep at 19:59 IST (14:29 UTC) on 2025-11-10 -> should NOT close yet
+        # 3. Sweep at 19:59 IST on future_date -> should NOT close yet (and past_date stays untouched)
         early_updated = AttendanceService.auto_checkout_overdue_records(
-            db, now_utc=datetime(2025, 11, 10, 14, 29, tzinfo=timezone.utc)
+            db, now_utc=datetime(future_date.year, future_date.month, future_date.day, 19, 59, tzinfo=tz).astimezone(timezone.utc)
         )
         assert early_updated == []
         db.refresh(rec_open)
+        db.refresh(rec_past)
         assert rec_open.check_out_timestamp is None
         assert rec_open.is_incomplete is True
+        assert rec_past.check_out_timestamp is None
+        assert rec_past.is_incomplete is True
 
-        # 4. Sweep at 20:00 IST (14:30 UTC) on 2025-11-10 -> should close EXP-101 only
-        updated = AttendanceService.auto_checkout_overdue_records(
-            db, now_utc=datetime(2025, 11, 10, 14, 30, tzinfo=timezone.utc)
-        )
+        # 4. Sweep at 20:00 IST on future_date -> should close EXP-101's future_date only, NOT past_date
+        at_8pm_utc = datetime(future_date.year, future_date.month, future_date.day, 20, 0, tzinfo=tz).astimezone(timezone.utc)
+        updated = AttendanceService.auto_checkout_overdue_records(db, now_utc=at_8pm_utc)
         assert len(updated) == 1
         assert updated[0].id == rec_open.id
 
         db.refresh(rec_open)
-        cout = rec_open.check_out_timestamp
-        if cout.tzinfo is None:
-            cout = cout.replace(tzinfo=timezone.utc)
-        assert cout == datetime(2025, 11, 10, 14, 30, tzinfo=timezone.utc)
+        db.refresh(rec_past)
+        assert ensure_utc(rec_open.check_out_timestamp) == at_8pm_utc
         assert rec_open.recorded_working_duration == 10.0
         assert rec_open.is_incomplete is False
+        # Previous day record MUST remain untouched
+        assert rec_past.check_out_timestamp is None
+        assert rec_past.is_incomplete is True
 
-        # EXP-104 still has NO record on 2025-11-10
+        # EXP-104 still has NO record on future_date
         assert db.query(AttendanceRecord).filter(
             AttendanceRecord.employee_id == "EXP-104",
-            AttendanceRecord.attendance_date == date(2025, 11, 10)
+            AttendanceRecord.attendance_date == future_date
         ).first() is None
 
         # AuditLog created for SYSTEM AUTO_CHECK_OUT
@@ -481,13 +586,13 @@ def test_auto_checkout_at_20_00_ist_for_unclosed_employee_only():
 
         # 5. Idempotency check at 20:05 IST -> returns empty
         again = AttendanceService.auto_checkout_overdue_records(
-            db, now_utc=datetime(2025, 11, 10, 14, 35, tzinfo=timezone.utc)
+            db, now_utc=datetime(future_date.year, future_date.month, future_date.day, 20, 5, tzinfo=tz).astimezone(timezone.utc)
         )
         assert again == []
 
-        # 6. Sweep at 21:00 IST (15:30 UTC) on 2025-11-12 -> check-in after 20:00 IST NOT auto-closed
+        # 6. Sweep at 21:00 IST on future_after_cutoff_date -> check-in after 20:00 IST NOT auto-closed
         after_updated = AttendanceService.auto_checkout_overdue_records(
-            db, now_utc=datetime(2025, 11, 12, 15, 30, tzinfo=timezone.utc)
+            db, now_utc=datetime(future_after_cutoff_date.year, future_after_cutoff_date.month, future_after_cutoff_date.day, 21, 0, tzinfo=tz).astimezone(timezone.utc)
         )
         assert after_updated == []
         db.refresh(rec_after_cutoff)
@@ -513,51 +618,81 @@ def test_auto_checkout_at_20_00_ist_for_unclosed_employee_only():
 
 
 def test_auto_checkout_background_sweep_helper():
+    from app.config import settings
     from app.database import SessionLocal
     from app.main import _run_auto_checkout_sweep
     from app.models import AuditLog
+    from app.services.attendance_service import get_company_tz
+
+    tz = get_company_tz()
+    target_date = settings.AUTO_CHECKOUT_EFFECTIVE_DATE + timedelta(days=3)
+    past_date = settings.AUTO_CHECKOUT_EFFECTIVE_DATE - timedelta(days=2)
 
     db = SessionLocal()
-    rec_id = None
+    rec_ids = []
     try:
         db.query(AttendanceRecord).filter(
             AttendanceRecord.employee_id == "EXP-101",
-            AttendanceRecord.attendance_date == date(2025, 11, 11)
+            AttendanceRecord.attendance_date.in_([target_date, past_date])
         ).delete(synchronize_session=False)
         db.commit()
 
-        rec = AttendanceRecord(
+        rec_future = AttendanceRecord(
             employee_id="EXP-101",
-            attendance_date=date(2025, 11, 11),
+            attendance_date=target_date,
             attendance_classification="PRESENT",
             day_type="FULL_DAY",
-            check_in_timestamp=datetime(2025, 11, 11, 4, 30, tzinfo=timezone.utc),
+            check_in_timestamp=datetime(target_date.year, target_date.month, target_date.day, 10, 0, tzinfo=tz).astimezone(timezone.utc),
             check_out_timestamp=None,
             recorded_working_duration=None,
             is_late=False,
             is_early_departure=False,
             is_incomplete=True,
         )
-        db.add(rec)
+        rec_past = AttendanceRecord(
+            employee_id="EXP-101",
+            attendance_date=past_date,
+            attendance_classification="PRESENT",
+            day_type="FULL_DAY",
+            check_in_timestamp=datetime(past_date.year, past_date.month, past_date.day, 10, 0, tzinfo=tz).astimezone(timezone.utc),
+            check_out_timestamp=None,
+            recorded_working_duration=None,
+            is_late=False,
+            is_early_departure=False,
+            is_incomplete=True,
+        )
+        db.add_all([rec_future, rec_past])
         db.commit()
-        db.refresh(rec)
-        rec_id = rec.id
+        db.refresh(rec_future)
+        db.refresh(rec_past)
+        rec_ids = [rec_future.id, rec_past.id]
         db.close()
 
-        events = _run_auto_checkout_sweep()
+        # Simulate sweep at 8:05 PM IST on target_date
+        sweep_time = datetime(target_date.year, target_date.month, target_date.day, 20, 5, tzinfo=tz).astimezone(timezone.utc)
+        events = _run_auto_checkout_sweep(now_utc=sweep_time)
         matching = [e for e in events if e["employee_id"] == "EXP-101"]
-        assert len(matching) >= 1
+        assert len(matching) == 1
         assert matching[0]["auto_checkout"] is True
         assert matching[0]["duration"] == 10.0
+
+        # Confirm past record was NOT touched
+        verify_db = SessionLocal()
+        try:
+            past_check = verify_db.query(AttendanceRecord).filter(AttendanceRecord.id == rec_past.id).first()
+            assert past_check.check_out_timestamp is None
+            assert past_check.is_incomplete is True
+        finally:
+            verify_db.close()
     finally:
         cleanup_db = SessionLocal()
-        if rec_id is not None:
+        if rec_ids:
             cleanup_db.query(AuditLog).filter(
                 AuditLog.action == "AUTO_CHECK_OUT",
-                AuditLog.entity_id == str(rec_id)
+                AuditLog.entity_id.in_([str(rid) for rid in rec_ids])
             ).delete(synchronize_session=False)
             cleanup_db.query(AttendanceRecord).filter(
-                AttendanceRecord.id == rec_id
+                AttendanceRecord.id.in_(rec_ids)
             ).delete(synchronize_session=False)
             cleanup_db.commit()
         cleanup_db.close()
