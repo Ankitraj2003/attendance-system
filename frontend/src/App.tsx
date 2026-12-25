@@ -11,6 +11,14 @@ import { AnalyticsSection } from './components/AnalyticsSection';
 import { ReportsSection } from './components/ReportsSection';
 import { WorkSchedulesSection } from './components/WorkSchedulesSection';
 import { AuditLogsSection } from './components/AuditLogsSection';
+import { UserManagementSection } from './components/UserManagementSection';
+import { EmployeeSelfDashboard } from './components/EmployeeSelfDashboard';
+import { InitialPasswordSetup } from './components/InitialPasswordSetup';
+import { RecruitmentSection } from './components/RecruitmentSection';
+import { LettersSection } from './components/LettersSection';
+import { AssetsExitSection } from './components/AssetsExitSection';
+import { ComplianceTrackerSection } from './components/ComplianceTrackerSection';
+import { DocumentManagementSection } from './components/DocumentManagementSection';
 import { AttendancePortal } from './components/AttendancePortal';
 import { api, getAuthToken, removeAuthToken } from './api';
 import { User } from './types';
@@ -55,23 +63,31 @@ export const App: React.FC = () => {
       return;
     }
 
-    const authToken = getAuthToken();
-    if (authToken) {
-      api.getMe()
-        .then((userData) => setUser(userData))
-        .catch(() => removeAuthToken())
-        .finally(() => setLoadingAuth(false));
-    } else {
-      setLoadingAuth(false);
-    }
+    // Restore session via HttpOnly refresh cookie (no JWT stored in localStorage)
+    api.refreshSession()
+      .then((ok) => (ok || getAuthToken() ? api.getMe() : null))
+      .then((userData) => {
+        if (userData) {
+          setUser(userData);
+          if ((userData.role || '').toUpperCase() === 'EMPLOYEE') {
+            setActiveTab('my-dashboard');
+          }
+        }
+      })
+      .catch(() => removeAuthToken())
+      .finally(() => setLoadingAuth(false));
   }, []);
 
-  // Connect to SSE stream
+  // Connect to authenticated SSE stream only while logged in
   useEffect(() => {
+    if (!user) {
+      setIsRealtimeConnected(false);
+      return;
+    }
     let eventSource: EventSource | null = null;
     try {
       const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
-      eventSource = new EventSource(`${apiBaseUrl}/events/stream`);
+      eventSource = new EventSource(`${apiBaseUrl}/events/stream`, { withCredentials: true });
       eventSource.onopen = () => {
         setIsRealtimeConnected(true);
       };
@@ -102,10 +118,10 @@ export const App: React.FC = () => {
     return () => {
       if (eventSource) eventSource.close();
     };
-  }, []);
+  }, [user]);
 
-  const handleLogout = () => {
-    removeAuthToken();
+  const handleLogout = async () => {
+    await api.logout();
     setUser(null);
   };
 
@@ -131,7 +147,14 @@ export const App: React.FC = () => {
   if (!user && !showPortalModal) {
     return (
       <LoginModal
-        onSuccess={(userData) => setUser(userData)}
+        onSuccess={(userData) => {
+          setUser(userData);
+          if ((userData?.role || '').toUpperCase() === 'EMPLOYEE') {
+            setActiveTab('my-dashboard');
+          } else {
+            setActiveTab('overview');
+          }
+        }}
         onOpenPortal={() => setShowPortalModal(true)}
       />
     );
@@ -143,6 +166,25 @@ export const App: React.FC = () => {
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/30 to-indigo-50/20 py-6">
         <AttendancePortal initialToken={portalToken} />
       </div>
+    );
+  }
+
+  // Mandatory first-time password creation after one-time token login (not applicable to Super Admin)
+  const isSuperAdminRole = ['SUPER_ADMIN', 'ADMIN'].includes((user?.role || '').toUpperCase());
+  if (user && user.must_change_password && !isSuperAdminRole) {
+    return (
+      <InitialPasswordSetup
+        user={user}
+        onCompleted={(updatedUser) => {
+          setUser(updatedUser);
+          if ((updatedUser.role || '').toUpperCase() === 'EMPLOYEE') {
+            setActiveTab('my-dashboard');
+          } else {
+            setActiveTab('overview');
+          }
+        }}
+        onLogout={handleLogout}
+      />
     );
   }
 
@@ -176,11 +218,15 @@ export const App: React.FC = () => {
           setCollapsed={setSidebarCollapsed}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
+          userRole={user?.role}
+          permissions={user?.permissions}
         />
 
         {/* Main Content Area */}
         <main className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8">
           <div className="max-w-7xl mx-auto">
+            {activeTab === 'my-dashboard' && <EmployeeSelfDashboard />}
+
             {activeTab === 'overview' && (
               <OverviewSection
                 onNavigateToTab={setActiveTab}
@@ -200,6 +246,18 @@ export const App: React.FC = () => {
                 onOpenPortalWithToken={handleOpenPortalWithToken}
               />
             )}
+
+            {activeTab === 'compliance-tracker' && <ComplianceTrackerSection />}
+
+            {activeTab === 'recruitment' && <RecruitmentSection />}
+
+            {activeTab === 'letters' && <LettersSection />}
+
+            {activeTab === 'document-management' && <DocumentManagementSection />}
+
+            {activeTab === 'assets-exit' && <AssetsExitSection />}
+
+            {activeTab === 'users' && user && <UserManagementSection currentUser={user} />}
 
             {(activeTab === 'individual-dashboards' || activeTab === 'calendar') && (
               <IndividualEmployeeDashboard

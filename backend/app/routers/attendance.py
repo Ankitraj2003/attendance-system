@@ -12,6 +12,7 @@ from app.schemas import (
     AttendanceRecordResponse, EmployeePortalInfo, ManualAddAttendanceRequest
 )
 from app.auth import get_employee_by_token, get_current_admin
+from app.rbac import require_any_permission
 from app.services.attendance_service import (
     AttendanceService, get_current_company_date_and_time, get_company_tz
 )
@@ -293,7 +294,7 @@ def list_attendance_records(
     page: int = Query(1, ge=1),
     limit: int = Query(25, ge=1, le=200),
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db, employee_id=employee_id)
     query = db.query(AttendanceRecord, Employee).join(

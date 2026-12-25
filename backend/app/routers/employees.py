@@ -2,12 +2,25 @@ import secrets
 from datetime import date, datetime
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Employee, User, WorkSchedule, AttendanceRecord, LeaveRequest, AuditLog
+from app.models import (
+    Employee,
+    EmployeeDocument,
+    EmployeeEmergencyContact,
+    EmployeeProfileDetail,
+    GeneratedDocument,
+    User,
+    WorkSchedule,
+    AttendanceRecord,
+    LeaveRequest,
+    AuditLog,
+)
 from app.schemas import EmployeeCreate, EmployeeUpdate, EmployeeResponse, EmployeePortalLinkResponse
 from app.auth import get_current_admin
+from app.rbac import normalize_role, require_any_permission
 from app.services.analytics_service import AnalyticsService
 from app.services.attendance_service import AttendanceService, get_current_company_date_and_time
 
@@ -18,7 +31,7 @@ def list_employees(
     department: Optional[str] = None,
     status_filter: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("employee.read.all", "employee.read.team"))
 ):
     query = db.query(Employee)
     if department and department != "ALL":
@@ -194,7 +207,7 @@ def get_individual_employee_dashboard(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin) # MANDATORY: STRICTLY ADMIN-ONLY
+    admin: User = Depends(require_any_permission("employee.read.all", "employee.read.team"))
 ):
     emp = db.query(Employee).filter(Employee.employee_id == employee_id).first()
     if not emp:
@@ -247,6 +260,29 @@ def get_individual_employee_dashboard(
         year=end.year,
         month=end.month
     )
+
+    detail = db.query(EmployeeProfileDetail).filter(EmployeeProfileDetail.employee_id == employee_id).first()
+    contacts = db.query(EmployeeEmergencyContact).filter(EmployeeEmergencyContact.employee_id == employee_id).all()
+    emp_docs = (
+        db.query(EmployeeDocument)
+        .filter(EmployeeDocument.employee_id == employee_id)
+        .order_by(EmployeeDocument.created_at.desc())
+        .all()
+    )
+    norm_email = (emp.work_email or "").strip().lower()
+    issued_letters = (
+        db.query(GeneratedDocument)
+        .filter(
+            GeneratedDocument.status == "ISSUED",
+            or_(
+                GeneratedDocument.employee_id == employee_id,
+                func.lower(GeneratedDocument.recipient_email) == norm_email,
+            ),
+        )
+        .order_by(GeneratedDocument.issued_at.desc())
+        .all()
+    )
+    can_verify_documents = normalize_role(admin.role) in ("SUPER_ADMIN", "HR_ADMIN")
 
     return {
         "profile": {
@@ -316,5 +352,49 @@ def get_individual_employee_dashboard(
             }
             for l in leaves
         ],
-        "calendar": calendar_days
+        "calendar": calendar_days,
+        "profile_details": {
+            "phone_number": detail.phone_number if detail else None,
+            "personal_email": detail.personal_email if detail else None,
+            "current_address": detail.current_address if detail else None,
+            "permanent_address": detail.permanent_address if detail else None,
+            "blood_group": detail.blood_group if detail else None,
+            "bio": detail.bio if detail else None,
+        },
+        "emergency_contacts": [
+            {
+                "id": c.id,
+                "contact_name": c.contact_name,
+                "relationship_type": c.relationship_type,
+                "phone_number": c.phone_number,
+                "alternate_phone": c.alternate_phone,
+                "is_primary": c.is_primary,
+            }
+            for c in contacts
+        ],
+        "documents": [
+            {
+                "id": d.id,
+                "category": d.category,
+                "title": d.title,
+                "original_filename": d.original_filename,
+                "mime_type": d.mime_type,
+                "file_size": d.file_size,
+                "verification_status": d.verification_status,
+                "verified_at": d.verified_at.isoformat() if d.verified_at else None,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            }
+            for d in emp_docs
+        ],
+        "issued_letters": [
+            {
+                "id": l.id,
+                "document_number": l.document_number,
+                "document_type": l.document_type,
+                "status": l.status,
+                "issued_at": l.issued_at.isoformat() if l.issued_at else None,
+            }
+            for l in issued_letters
+        ],
+        "can_verify_documents": can_verify_documents,
     }

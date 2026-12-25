@@ -43,8 +43,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
             alt="Expandit Logo"
             className="h-20 sm:h-20 max-w-[230px] w-auto object-contain mx-auto mb-5 drop-shadow-xs"
           />
-          <h2 className="text-xl sm:text-2xl font-black text-[#16194F] tracking-tight">Expandit Attendance System</h2>
-          <p className="text-sm sm:text-base text-slate-500 mt-2">Administrator Portal &amp; Management Control</p>
+          <h2 className="text-xl sm:text-2xl font-black text-[#16194F] tracking-tight">Expandit HRMS</h2>
+          <p className="text-sm sm:text-base text-slate-500 mt-2">Sign in with your verified work email or user ID</p>
         </div>
 
         {errorMsg && (
@@ -56,7 +56,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
         {/* Login Form */}
         <form onSubmit={handleSubmit} className="space-y-5">
           <div>
-            <label className="text-sm font-bold text-slate-700 block mb-2">Administrator Username</label>
+            <label className="text-sm font-bold text-slate-700 block mb-2">Work Email / User ID</label>
             <div className="relative">
               <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-4" />
               <input
@@ -64,7 +64,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter username"
+                placeholder="name@company.com or username"
                 autoComplete="username"
                 className="glass-input !bg-[#e8f0ff] w-full pl-10 pr-4 py-3.5 rounded-2xl text-sm font-medium"
               />
@@ -72,7 +72,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
           </div>
 
           <div>
-            <label className="text-xs font-bold text-slate-700 block mb-1">Administrator Password</label>
+            <label className="text-xs font-bold text-slate-700 block mb-1">Password / One-Time Token</label>
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input

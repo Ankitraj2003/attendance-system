@@ -4,6 +4,28 @@ export interface User {
   email: string;
   role: string;
   account_status: string;
+  must_change_password?: boolean;
+  mfa_enabled?: boolean;
+  last_login_at?: string | null;
+  email_verified_at?: string | null;
+  permissions?: string[];
+  linked_employee_id?: string | null;
+}
+
+export interface UserDirectoryItem {
+  id: number;
+  username: string;
+  email: string;
+  role: string;
+  canonical_role: string;
+  account_status: string;
+  must_change_password: boolean;
+  mfa_enabled: boolean;
+  last_login_at?: string | null;
+  created_at: string;
+  linked_employee_id?: string | null;
+  linked_employee_name?: string | null;
+  linked_department?: string | null;
 }
 
 export interface WorkSchedule {

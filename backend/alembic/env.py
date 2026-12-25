@@ -2,13 +2,18 @@ import os
 import sys
 from logging.config import fileConfig
 
+from dotenv import load_dotenv
 from sqlalchemy import pool, create_engine
 from alembic import context
 
 # Ensure backend root is on Python sys.path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, BACKEND_DIR)
 
-from app.config import settings
+# Load local backend/.env without overriding explicit environment variables (CI/tests)
+load_dotenv(os.path.join(BACKEND_DIR, ".env"), override=False)
+
+from app.config import settings, normalize_database_url
 from app.models import Base
 
 # this is the Alembic Config object, which provides
@@ -22,7 +27,7 @@ target_metadata = Base.metadata
 
 def get_database_url() -> str:
     url = os.getenv("DATABASE_URL") or settings.DATABASE_URL
-    return str(url)
+    return normalize_database_url(str(url))
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""

@@ -8,6 +8,8 @@ class Token(BaseModel):
     token_type: str
     role: str
     username: str
+    must_change_password: bool = False
+    expires_in: Optional[int] = None
 
 class TokenData(BaseModel):
     username: Optional[str] = None
@@ -21,6 +23,24 @@ class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str
 
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+
+class SetInitialPasswordRequest(BaseModel):
+    new_password: str
+    confirm_password: str
+
+class SessionInfoResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    session_id: str
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    created_at: datetime
+    last_activity_at: datetime
+    expires_at: datetime
+
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -28,6 +48,39 @@ class UserResponse(BaseModel):
     email: str
     role: str
     account_status: str
+    must_change_password: bool = False
+    mfa_enabled: bool = False
+    last_login_at: Optional[datetime] = None
+    email_verified_at: Optional[datetime] = None
+    permissions: List[str] = Field(default_factory=list)
+    linked_employee_id: Optional[str] = None
+
+
+class UserCreateRequest(BaseModel):
+    email: EmailStr
+    username: Optional[str] = None
+    role: str = "EMPLOYEE"
+    password: Optional[str] = None
+
+
+class UserRoleUpdateRequest(BaseModel):
+    role: str
+
+
+class UserDirectoryItem(BaseModel):
+    id: int
+    username: str
+    email: str
+    role: str
+    canonical_role: str
+    account_status: str
+    must_change_password: bool = False
+    mfa_enabled: bool = False
+    last_login_at: Optional[datetime] = None
+    created_at: datetime
+    linked_employee_id: Optional[str] = None
+    linked_employee_name: Optional[str] = None
+    linked_department: Optional[str] = None
 
 # Work Schedule
 class WorkScheduleBase(BaseModel):

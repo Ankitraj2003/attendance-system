@@ -1,8 +1,11 @@
 import os
 from pathlib import Path
 from typing import Optional
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+if os.getenv("TESTING") != "1":
+    load_dotenv(BASE_DIR / ".env", override=False)
 
 def normalize_database_url(url: str) -> str:
     """Use the explicitly installed Psycopg 3 driver with SQLAlchemy."""
@@ -60,7 +63,13 @@ class Settings:
     INITIAL_ADMIN_EMAIL: str = os.getenv("INITIAL_ADMIN_EMAIL", "admin@expandit.com").strip().lower()
 
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))
+    REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+    PASSWORD_RESET_EXPIRE_MINUTES: int = int(os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "25"))
+    _raw_samesite = os.getenv("COOKIE_SAMESITE", "none" if ENVIRONMENT == "production" else "lax").strip().lower()
+    COOKIE_SAMESITE: str = _raw_samesite if _raw_samesite in ("lax", "strict", "none") else "lax"
+    TRUSTED_PROXY_IPS: str = os.getenv("TRUSTED_PROXY_IPS", "").strip()
+    LEGACY_PORTAL_TOKEN_ENABLED: bool = os.getenv("LEGACY_PORTAL_TOKEN_ENABLED", "true").strip().lower() == "true"
     COMPANY_NAME: str = os.getenv("COMPANY_NAME", "Expandit")
     COMPANY_TIMEZONE: str = os.getenv("COMPANY_TIMEZONE", "Asia/Kolkata")
     STORAGE_DIR: str = os.getenv("STORAGE_DIR", str(BASE_DIR / "storage" / "uploads"))

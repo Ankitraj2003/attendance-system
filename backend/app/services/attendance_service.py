@@ -164,7 +164,7 @@ class AttendanceService:
         if employee_id:
             query = query.filter(AttendanceRecord.employee_id == employee_id)
 
-        open_records = query.with_for_update(skip_locked=True).all()
+        open_records = query.with_for_update(of=AttendanceRecord, skip_locked=True).all()
         if not open_records:
             return []
 

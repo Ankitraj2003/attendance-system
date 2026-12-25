@@ -29,3 +29,7 @@ services:
         value: Asia/Kolkata
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: TRUSTED_PROXY_IPS
+        value: "*"

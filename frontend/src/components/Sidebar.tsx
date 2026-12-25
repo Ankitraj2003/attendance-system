@@ -11,6 +11,12 @@ import {
   FileSpreadsheet,
   Clock,
   ShieldCheck,
+  UserCog,
+  Briefcase,
+  FileCheck,
+  Laptop,
+  ClipboardCheck,
+  Files,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
@@ -23,6 +29,8 @@ interface SidebarProps {
   pendingLeavesCount?: number;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  userRole?: string;
+  permissions?: string[];
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -32,25 +40,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setCollapsed,
   pendingLeavesCount = 0,
   mobileOpen = false,
-  onCloseMobile
+  onCloseMobile,
+  userRole = 'ADMIN',
+  permissions = [],
 }) => {
-  const menuItems = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'attendance', label: 'Attendance Management', icon: CalendarCheck },
-    { id: 'employees', label: 'Employee Management', icon: Users },
-    { id: 'individual-dashboards', label: 'Individual Dashboards', icon: UserCheck },
+  const normRole = (userRole || '').toUpperCase() === 'ADMIN' ? 'SUPER_ADMIN' : (userRole || '').toUpperCase();
+  const hasPerm = (code: string) => permissions.length === 0 || permissions.includes(code);
+
+  const allMenuItems = [
+    { id: 'my-dashboard', label: 'My Dashboard', icon: UserCheck, show: normRole === 'EMPLOYEE' || hasPerm('employee.read.self') },
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard, show: normRole !== 'EMPLOYEE' },
+    { id: 'attendance', label: 'Attendance Management', icon: CalendarCheck, show: hasPerm('attendance.read.all') || hasPerm('attendance.read.team') },
+    { id: 'employees', label: 'Employee Management', icon: Users, show: hasPerm('employee.read.all') || hasPerm('employee.read.team') },
+    { id: 'compliance-tracker', label: 'Profile & Docs Tracker', icon: ClipboardCheck, show: hasPerm('employee.read.all') },
+    { id: 'recruitment', label: 'Recruitment & Onboarding', icon: Briefcase, show: hasPerm('employee.read.all') },
+    { id: 'letters', label: 'Letters & Templates', icon: FileCheck, show: hasPerm('document.issue') || hasPerm('document.template.manage') || normRole === 'AUDITOR' },
+    { id: 'document-management', label: 'Document Management', icon: Files, show: hasPerm('document.issue') || hasPerm('document.template.manage') || normRole === 'AUDITOR' },
+    { id: 'assets-exit', label: 'Assets & Exit', icon: Laptop, show: hasPerm('employee.read.all') },
+    { id: 'users', label: 'Users & Roles', icon: UserCog, show: hasPerm('user.read') },
+    { id: 'individual-dashboards', label: 'Individual Dashboards', icon: UserCheck, show: hasPerm('employee.read.all') || hasPerm('employee.read.team') },
     {
       id: 'leaves',
       label: 'Leave Management',
       icon: FileText,
       badge: pendingLeavesCount > 0 ? pendingLeavesCount : undefined,
+      show: hasPerm('leave.approve') || normRole === 'AUDITOR',
     },
-    { id: 'calendar', label: 'Attendance Calendar', icon: Calendar },
-    { id: 'analytics', label: 'Analytics & Insights', icon: BarChart3 },
-    { id: 'reports', label: 'Reports & Downloads', icon: FileSpreadsheet },
-    { id: 'schedules', label: 'Work Schedules', icon: Clock },
-    { id: 'audit-logs', label: 'Audit Logs', icon: ShieldCheck },
+    { id: 'calendar', label: 'Attendance Calendar', icon: Calendar, show: hasPerm('attendance.read.all') || hasPerm('attendance.read.team') },
+    { id: 'analytics', label: 'Analytics & Insights', icon: BarChart3, show: hasPerm('attendance.read.all') || normRole === 'AUDITOR' },
+    { id: 'reports', label: 'Reports & Downloads', icon: FileSpreadsheet, show: hasPerm('export.create') },
+    { id: 'schedules', label: 'Work Schedules', icon: Clock, show: normRole === 'SUPER_ADMIN' || normRole === 'HR_ADMIN' },
+    { id: 'audit-logs', label: 'Audit Logs', icon: ShieldCheck, show: hasPerm('audit.read') },
   ];
+  const menuItems = allMenuItems.filter((item) => item.show);
 
   return (
     <>

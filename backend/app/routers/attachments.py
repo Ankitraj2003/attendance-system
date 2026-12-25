@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import AttendanceAttachment, User
-from app.auth import get_current_admin
+from app.rbac import require_any_permission
 from app.config import settings
 
 router = APIRouter(prefix="/api/attachments", tags=["Attachments"])
@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/attachments", tags=["Attachments"])
 def download_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(require_any_permission("leave.approve", "audit.read")),
 ):
     attachment = db.query(AttendanceAttachment).filter(AttendanceAttachment.id == attachment_id).first()
     if not attachment:

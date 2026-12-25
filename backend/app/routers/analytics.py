@@ -7,6 +7,7 @@ from app.database import get_db
 from app.models import User, AttendanceRecord, Employee, AuditLog
 from app.schemas import KPICardData, AuditLogResponse
 from app.auth import get_current_admin
+from app.rbac import require_permission, require_any_permission
 from app.services.analytics_service import AnalyticsService
 from app.services.attendance_service import AttendanceService, get_current_company_date_and_time
 
@@ -18,7 +19,7 @@ def get_kpis(
     end_date: Optional[date] = None,
     department: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db)
     return AnalyticsService.get_dashboard_kpis(
@@ -33,7 +34,7 @@ def get_distribution(
     target_date: Optional[date] = None,
     department: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db)
     return AnalyticsService.get_attendance_distribution(
@@ -49,7 +50,7 @@ def get_trends(
     interval: str = Query("daily", pattern="^(daily|weekly|monthly)$"),
     department: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db)
     curr_d, _ = get_current_company_date_and_time()
@@ -69,7 +70,7 @@ def get_department_analysis(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db)
     curr_d, _ = get_current_company_date_and_time()
@@ -88,7 +89,7 @@ def get_leave_analysis(
     end_date: Optional[date] = None,
     department: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     curr_d, _ = get_current_company_date_and_time()
     end = end_date or curr_d
@@ -107,7 +108,7 @@ def get_ranking(
     end_date: Optional[date] = None,
     department: Optional[str] = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db)
     curr_d, _ = get_current_company_date_and_time()
@@ -124,7 +125,7 @@ def get_ranking(
 @router.get("/exceptions")
 def get_exceptions(
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_any_permission("attendance.read.all", "attendance.read.team"))
 ):
     AttendanceService.auto_checkout_overdue_records(db)
     curr_d, _ = get_current_company_date_and_time()
@@ -188,6 +189,6 @@ def get_exceptions(
 def get_audit_logs(
     limit: int = 50,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(require_permission("audit.read"))
 ):
     return db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()

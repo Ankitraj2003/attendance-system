@@ -28,9 +28,15 @@ service-account*.json
 *.sqlite
 *.sqlite3
 
-# Local Private Storage / Uploads
+# Local Private Storage / Uploads / Generated Documents
+backend/storage/*
+!backend/storage/uploads/
 backend/storage/uploads/*
 !backend/storage/uploads/.gitkeep
+
+# Local Database Backups
+backups/
+backup_*.sql
 
 # Node & Frontend
 frontend/node_modules/

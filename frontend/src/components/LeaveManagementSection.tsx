@@ -194,7 +194,14 @@ export const LeaveManagementSection: React.FC = () => {
                 leaves.map((l) => (
                   <tr key={l.id} className="hover:bg-white/60">
                     <td className="py-3 px-4">
-                      <div className="font-bold text-[#16194F]">{l.employee_name}</div>
+                      <div className="font-bold text-[#16194F] flex items-center gap-1.5">
+                        <span>{l.employee_name}</span>
+                        {(l as any).requires_super_admin_approval && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold uppercase">
+                            {(l as any).requester_role === 'HR_ADMIN' ? 'HR Admin' : 'Manager'}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10px] font-mono text-slate-400">{l.employee_id}</div>
                     </td>
                     <td className="py-3 px-4 text-slate-600">{l.department}</td>
@@ -237,22 +244,28 @@ export const LeaveManagementSection: React.FC = () => {
                     </td>
                     <td className="py-3 px-4 text-right">
                       {l.status === 'PENDING' ? (
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleOpenDecision(l, 'APPROVED')}
-                            className="cursor-pointer px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs transition-colors"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            onClick={() => handleOpenDecision(l, 'REJECTED')}
-                            className="cursor-pointer px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1 transition-colors"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Reject</span>
-                          </button>
-                        </div>
+                        (l as any).can_decide === false ? (
+                          <span className="inline-block px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                            Super Admin Approval Only
+                          </span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleOpenDecision(l, 'APPROVED')}
+                              className="cursor-pointer px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs transition-colors"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              onClick={() => handleOpenDecision(l, 'REJECTED')}
+                              className="cursor-pointer px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1 transition-colors"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                          </div>
+                        )
                       ) : (
                         <span className="text-[11px] text-slate-400 italic font-mono">
                           {l.decision_remarks || l.rejection_reason || 'Finalized'}

@@ -17,7 +17,7 @@ from app.services.attendance_service import AttendanceService
 from app.services.event_service import broadcaster
 from app.routers import (
     auth, attendance, leaves, employees, 
-    analytics, reports, attachments, events, schedules, departments
+    analytics, reports, attachments, events, schedules, departments, users, me, documents, recruitment, letters, assets_exit, notifications, doc_management
 )
 
 logger = logging.getLogger("hrms.security")
@@ -43,17 +43,46 @@ def _run_auto_checkout_sweep() -> list[dict]:
     finally:
         db.close()
 
+def _run_housekeeping_sweep() -> dict:
+    """Purge stale expired sessions, used reset tokens, and old throttle rows."""
+    from datetime import datetime, timedelta, timezone
+    from app.models import AuthThrottleState, PasswordResetToken, UserSession
+
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        old_sessions = db.query(UserSession).filter(
+            (UserSession.expires_at < now - timedelta(days=30))
+            | ((UserSession.revoked_at.isnot(None)) & (UserSession.revoked_at < now - timedelta(days=30)))
+        ).delete(synchronize_session=False)
+        old_tokens = db.query(PasswordResetToken).filter(
+            (PasswordResetToken.expires_at < now - timedelta(days=7))
+            | ((PasswordResetToken.used_at.isnot(None)) & (PasswordResetToken.used_at < now - timedelta(days=7)))
+        ).delete(synchronize_session=False)
+        old_throttles = db.query(AuthThrottleState).filter(
+            AuthThrottleState.updated_at < now - timedelta(hours=24)
+        ).delete(synchronize_session=False)
+        db.commit()
+        return {"sessions": old_sessions, "tokens": old_tokens, "throttles": old_throttles}
+    finally:
+        db.close()
+
+
 async def _auto_checkout_loop():
-    """Periodically auto-checkout unclosed check-ins past 20:00 IST."""
+    """Periodically auto-checkout unclosed check-ins past 20:00 IST and run housekeeping."""
+    tick = 0
     while True:
         try:
             events = await asyncio.to_thread(_run_auto_checkout_sweep)
             for payload in events:
                 await broadcaster.broadcast("CHECK_OUT", payload)
+            if tick % 15 == 0:
+                await asyncio.to_thread(_run_housekeeping_sweep)
+            tick += 1
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning(f"Auto-checkout background sweep error: {e}")
+            logger.warning(f"Background sweep error: {e}")
         await asyncio.sleep(60)
 
 @asynccontextmanager
@@ -82,41 +111,87 @@ app = FastAPI(
     title="Expandit Attendance System",
     description="Attendance, analytics, and leave management system",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None if settings.ENVIRONMENT == "production" else "/docs",
+    redoc_url=None if settings.ENVIRONMENT == "production" else "/redoc",
+    openapi_url=None if settings.ENVIRONMENT == "production" else "/openapi.json",
 )
 
-# 1. Security Headers Middleware
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; "
-        "img-src 'self' data: blob:; "
-        "style-src 'self' 'unsafe-inline'; "
-        "script-src 'self'; "
-        "connect-src 'self' https:;"
-    )
-    if settings.ENVIRONMENT == "production":
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    return response
+# 1. Security Headers, Payload Size & CSRF Origin Guard Middleware
+SENSITIVE_NO_STORE_PREFIXES = (
+    "/api/auth",
+    "/api/me",
+    "/api/hr",
+    "/api/users",
+    "/api/employees",
+    "/api/documents",
+    "/api/attachments",
+    "/api/reports",
+    "/api/attendance",
+    "/api/leaves",
+)
+COOKIE_CSRF_PATHS = {"/api/auth/refresh", "/api/auth/logout"}
 
-# 2. CORS: explicitly list deployed frontend origins through ALLOWED_ORIGINS.
-allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "")
-if allowed_origins_env:
-    origins = [origin.strip().rstrip("/") for origin in allowed_origins_env.split(",") if origin.strip()]
-elif settings.ENVIRONMENT == "production":
-    origins = []
-else:
-    origins = [
+def _get_allowed_origins() -> list[str]:
+    allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "")
+    if allowed_origins_env:
+        return [origin.strip().rstrip("/") for origin in allowed_origins_env.split(",") if origin.strip()]
+    if settings.ENVIRONMENT == "production":
+        return []
+    return [
         "http://localhost:5173",
         "http://localhost:3000",
         "http://127.0.0.1:5173",
         "http://127.0.0.1:3000",
     ]
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    # CSRF Origin check on cookie-authenticated endpoints
+    if request.url.path in COOKIE_CSRF_PATHS:
+        origin = (request.headers.get("origin") or "").strip().rstrip("/")
+        if origin and origin not in _get_allowed_origins():
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Cross-origin request rejected."},
+            )
+
+    # Request payload size guard
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit():
+        size_bytes = int(content_length)
+        content_type = (request.headers.get("content-type") or "").lower()
+        max_allowed = (settings.MAX_FILE_SIZE_MB + 2) * 1024 * 1024 if "multipart/form-data" in content_type else 2 * 1024 * 1024
+        if size_bytes > max_allowed:
+            return JSONResponse(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                content={"detail": "Request payload exceeds allowed size limit."},
+            )
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "img-src 'self' data: blob:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; "
+        "connect-src 'self' https:; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+    if request.url.path.startswith(SENSITIVE_NO_STORE_PREFIXES):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        response.headers["Pragma"] = "no-cache"
+    if settings.ENVIRONMENT == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+# 2. CORS: explicitly list deployed frontend origins through ALLOWED_ORIGINS.
+origins = _get_allowed_origins()
 
 # Explicit production frontend origins. Keeping these in code avoids a missing or
 # stale Render environment variable locking users out of the login page.
@@ -164,6 +239,14 @@ app.include_router(attachments.router)
 app.include_router(events.router)
 app.include_router(schedules.router)
 app.include_router(departments.router)
+app.include_router(users.router)
+app.include_router(me.router)
+app.include_router(documents.router)
+app.include_router(recruitment.router)
+app.include_router(letters.router)
+app.include_router(assets_exit.router)
+app.include_router(notifications.router)
+app.include_router(doc_management.router)
 
 @app.get("/api/health")
 def health_check(db: Session = Depends(get_db)):
