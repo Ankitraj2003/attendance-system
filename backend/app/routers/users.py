@@ -169,7 +169,7 @@ def create_user_account(
                 expires_at=now + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES),
             )
         )
-        if settings.ENVIRONMENT != "production":
+        if settings.RETURN_ONE_TIME_TOKEN_IN_UI:
             dev_activation_token = raw_token
 
     db.add(
@@ -433,6 +433,6 @@ def provision_employee_account(
         "login_email": norm_email,
         "expires_at": expires_at.isoformat(),
     }
-    if settings.ENVIRONMENT != "production":
+    if settings.RETURN_ONE_TIME_TOKEN_IN_UI:
         result["dev_activation_token"] = raw_activation_token
     return result

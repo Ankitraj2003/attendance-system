@@ -673,8 +673,8 @@ def admin_initiate_password_reset(
         "user_id": target_user.id,
         "expires_at": expires_at.isoformat(),
     }
-    # In local development only, return the one-time token for local testing (never in production)
-    if settings.ENVIRONMENT != "production":
+    # Return the one-time token once to the authorized Super Admin while SMTP email delivery is not configured
+    if settings.RETURN_ONE_TIME_TOKEN_IN_UI:
         result["dev_reset_token"] = raw_token
     return result
 

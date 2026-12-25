@@ -83,7 +83,7 @@ export const UserManagementSection: React.FC<UserManagementSectionProps> = ({ cu
       setStatusMessage(null);
       setErrorMessage(null);
       const res = await api.adminInitiatePasswordReset(u.id);
-      const devNote = res.dev_reset_token ? ` (Local Dev One-Time Token: ${res.dev_reset_token})` : '';
+      const devNote = res.dev_reset_token ? ` — One-Time Login Token (share once): ${res.dev_reset_token}` : '';
       setStatusMessage(`${res.message}${devNote}`);
       await loadData();
     } catch (err: any) {
@@ -99,7 +99,7 @@ export const UserManagementSection: React.FC<UserManagementSectionProps> = ({ cu
       setStatusMessage(null);
       setErrorMessage(null);
       const res = await api.provisionEmployeeAccount(employeeId);
-      const devNote = res.dev_activation_token ? ` (Local Dev Activation Token: ${res.dev_activation_token})` : '';
+      const devNote = res.dev_activation_token ? ` — One-Time Login Token (share once): ${res.dev_activation_token}` : '';
       setStatusMessage(`${res.message}${devNote}`);
       await loadData();
     } catch (err: any) {

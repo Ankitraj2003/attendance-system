@@ -69,6 +69,8 @@ class Settings:
     _raw_samesite = os.getenv("COOKIE_SAMESITE", "none" if ENVIRONMENT == "production" else "lax").strip().lower()
     COOKIE_SAMESITE: str = _raw_samesite if _raw_samesite in ("lax", "strict", "none") else "lax"
     TRUSTED_PROXY_IPS: str = os.getenv("TRUSTED_PROXY_IPS", "").strip()
+    # shortcut: return one-time token to authorized admin UI until SMTP email delivery is integrated; set false once email is enabled
+    RETURN_ONE_TIME_TOKEN_IN_UI: bool = os.getenv("RETURN_ONE_TIME_TOKEN_IN_UI", "true").strip().lower() == "true"
     LEGACY_PORTAL_TOKEN_ENABLED: bool = os.getenv("LEGACY_PORTAL_TOKEN_ENABLED", "true").strip().lower() == "true"
     COMPANY_NAME: str = os.getenv("COMPANY_NAME", "Expandit")
     COMPANY_TIMEZONE: str = os.getenv("COMPANY_TIMEZONE", "Asia/Kolkata")
