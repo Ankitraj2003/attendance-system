@@ -53,7 +53,7 @@ class Employee(Base):
     __tablename__ = "employees"
 
     id = Column(Integer, primary_key=True, index=True)
-    employee_id = Column(String(50), unique=True, index=True, nullable=False) # e.g. EXP001
+    employee_id = Column(String(50), nullable=False) # e.g. EXP001
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     employee_number = Column(String(50), unique=True, nullable=False)
     name = Column(String(150), nullable=False, index=True)
@@ -71,6 +71,10 @@ class Employee(Base):
     weekly_off_days = Column(String(100), default="Sunday", nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("employee_id", name="uq_employees_employee_id"),
+    )
 
     user = relationship("User", back_populates="employee")
     schedule = relationship("WorkSchedule", back_populates="employees")
