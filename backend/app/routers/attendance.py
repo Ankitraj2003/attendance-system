@@ -14,7 +14,7 @@ from app.schemas import (
 from app.auth import get_employee_by_token, get_current_admin
 from app.rbac import require_any_permission
 from app.services.attendance_service import (
-    AttendanceService, get_current_company_date_and_time, get_company_tz
+    AttendanceService, get_current_company_date_and_time, get_company_tz, ensure_utc
 )
 from app.services.event_service import broadcaster
 
@@ -108,8 +108,10 @@ def get_portal_info(token: str, db: Session = Depends(get_db)):
             "description": f"Approved Leave ({approved_leave.leave_type if approved_leave else 'Leave Granted'})"
         }
     elif today_rec:
-        cin = today_rec.check_in_timestamp.astimezone(tz).strftime("%I:%M %p") if today_rec.check_in_timestamp else None
-        cout = today_rec.check_out_timestamp.astimezone(tz).strftime("%I:%M %p") if today_rec.check_out_timestamp else None
+        cin_utc = ensure_utc(today_rec.check_in_timestamp)
+        cout_utc = ensure_utc(today_rec.check_out_timestamp)
+        cin = cin_utc.astimezone(tz).strftime("%I:%M %p") if cin_utc else None
+        cout = cout_utc.astimezone(tz).strftime("%I:%M %p") if cout_utc else None
         today_dict = {
             "id": today_rec.id,
             "status": today_rec.attendance_classification,
@@ -153,8 +155,10 @@ def get_portal_info(token: str, db: Session = Depends(get_db)):
     def _fmt_recs(records):
         out = []
         for r in records:
-            cin_s = r.check_in_timestamp.astimezone(tz).strftime("%I:%M %p") if r.check_in_timestamp else "-"
-            cout_s = r.check_out_timestamp.astimezone(tz).strftime("%I:%M %p") if r.check_out_timestamp else "-"
+            cin_utc = ensure_utc(r.check_in_timestamp)
+            cout_utc = ensure_utc(r.check_out_timestamp)
+            cin_s = cin_utc.astimezone(tz).strftime("%I:%M %p") if cin_utc else "-"
+            cout_s = cout_utc.astimezone(tz).strftime("%I:%M %p") if cout_utc else "-"
             out.append({
                 "date": r.attendance_date.isoformat(),
                 "status": r.attendance_classification,
@@ -239,11 +243,12 @@ async def portal_check_in(
     record = AttendanceService.process_check_in(db, employee, payload.day_type)
     
     # Broadcast event to listening admin dashboards
+    cin_utc = ensure_utc(record.check_in_timestamp)
     await broadcaster.broadcast("CHECK_IN", {
         "employee_id": employee.employee_id,
         "name": employee.name,
         "department": employee.department,
-        "time": record.check_in_timestamp.isoformat() if record.check_in_timestamp else None,
+        "time": cin_utc.isoformat() if cin_utc else None,
         "is_late": record.is_late
     })
 
@@ -251,7 +256,7 @@ async def portal_check_in(
         "message": "Check-in successful",
         "employee_id": employee.employee_id,
         "name": employee.name,
-        "check_in_time": record.check_in_timestamp,
+        "check_in_time": cin_utc,
         "is_late": record.is_late,
         "status": record.attendance_classification
     }
@@ -264,12 +269,13 @@ async def portal_check_out(
 ):
     employee = get_employee_by_token(token, db)
     record = AttendanceService.process_check_out(db, employee)
+    cout_utc = ensure_utc(record.check_out_timestamp)
 
     await broadcaster.broadcast("CHECK_OUT", {
         "employee_id": employee.employee_id,
         "name": employee.name,
         "department": employee.department,
-        "time": record.check_out_timestamp.isoformat() if record.check_out_timestamp else None,
+        "time": cout_utc.isoformat() if cout_utc else None,
         "duration": record.recorded_working_duration
     })
 
@@ -277,7 +283,7 @@ async def portal_check_out(
         "message": "Check-out successful",
         "employee_id": employee.employee_id,
         "name": employee.name,
-        "check_out_time": record.check_out_timestamp,
+        "check_out_time": cout_utc,
         "recorded_working_duration": record.recorded_working_duration,
         "is_early_departure": record.is_early_departure
     }
@@ -341,8 +347,8 @@ def list_attendance_records(
             "attendance_date": r.attendance_date,
             "attendance_classification": r.attendance_classification,
             "day_type": r.day_type,
-            "check_in_timestamp": r.check_in_timestamp,
-            "check_out_timestamp": r.check_out_timestamp,
+            "check_in_timestamp": ensure_utc(r.check_in_timestamp),
+            "check_out_timestamp": ensure_utc(r.check_out_timestamp),
             "recorded_working_duration": r.recorded_working_duration,
             "is_late": r.is_late,
             "is_early_departure": r.is_early_departure,
@@ -377,14 +383,14 @@ async def manual_correction(
     if payload.check_in_time and ":" in payload.check_in_time:
         try:
             h, m = map(int, payload.check_in_time.split(":")[:2])
-            check_in_dt = datetime(rec.attendance_date.year, rec.attendance_date.month, rec.attendance_date.day, h, m, tzinfo=tz)
+            check_in_dt = datetime(rec.attendance_date.year, rec.attendance_date.month, rec.attendance_date.day, h, m, tzinfo=tz).astimezone(timezone.utc)
         except Exception:
             pass
 
     if payload.check_out_time and ":" in payload.check_out_time:
         try:
             h, m = map(int, payload.check_out_time.split(":")[:2])
-            check_out_dt = datetime(rec.attendance_date.year, rec.attendance_date.month, rec.attendance_date.day, h, m, tzinfo=tz)
+            check_out_dt = datetime(rec.attendance_date.year, rec.attendance_date.month, rec.attendance_date.day, h, m, tzinfo=tz).astimezone(timezone.utc)
         except Exception:
             pass
 

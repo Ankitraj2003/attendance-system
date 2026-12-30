@@ -22,7 +22,7 @@ from app.schemas import EmployeeCreate, EmployeeUpdate, EmployeeResponse, Employ
 from app.auth import get_current_admin
 from app.rbac import normalize_role, require_any_permission
 from app.services.analytics_service import AnalyticsService
-from app.services.attendance_service import AttendanceService, get_current_company_date_and_time
+from app.services.attendance_service import AttendanceService, get_current_company_date_and_time, ensure_utc
 
 router = APIRouter(prefix="/api/employees", tags=["Employees"])
 
@@ -318,11 +318,16 @@ def get_individual_employee_dashboard(
             {
                 "id": r.id,
                 "date": r.attendance_date.isoformat(),
+                "attendance_date": r.attendance_date.isoformat(),
                 "status": r.attendance_classification,
+                "attendance_classification": r.attendance_classification,
                 "day_type": r.day_type,
-                "check_in": r.check_in_timestamp.isoformat() if r.check_in_timestamp else None,
-                "check_out": r.check_out_timestamp.isoformat() if r.check_out_timestamp else None,
+                "check_in": ensure_utc(r.check_in_timestamp).isoformat() if r.check_in_timestamp else None,
+                "check_in_timestamp": ensure_utc(r.check_in_timestamp).isoformat() if r.check_in_timestamp else None,
+                "check_out": ensure_utc(r.check_out_timestamp).isoformat() if r.check_out_timestamp else None,
+                "check_out_timestamp": ensure_utc(r.check_out_timestamp).isoformat() if r.check_out_timestamp else None,
                 "duration": r.recorded_working_duration,
+                "recorded_working_duration": r.recorded_working_duration,
                 "is_late": r.is_late,
                 "is_early_departure": r.is_early_departure,
                 "is_incomplete": r.is_incomplete,

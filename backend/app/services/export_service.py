@@ -9,7 +9,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
 from app.models import AttendanceRecord, Employee, LeaveRequest, WorkSchedule
-from app.services.attendance_service import get_company_tz
+from app.services.attendance_service import get_company_tz, ensure_utc
 
 def sanitize_for_spreadsheet(value: Any) -> Any:
     """Protect against spreadsheet formula injection (CSV/Excel injection)."""
@@ -77,8 +77,8 @@ class ExportService:
 
         records = att_q.order_by(AttendanceRecord.attendance_date.desc()).all()
         for rec, emp in records:
-            cin = rec.check_in_timestamp.astimezone(tz).strftime("%H:%M:%S") if rec.check_in_timestamp else "-"
-            cout = rec.check_out_timestamp.astimezone(tz).strftime("%H:%M:%S") if rec.check_out_timestamp else "-"
+            cin = ensure_utc(rec.check_in_timestamp).astimezone(tz).strftime("%H:%M:%S") if rec.check_in_timestamp else "-"
+            cout = ensure_utc(rec.check_out_timestamp).astimezone(tz).strftime("%H:%M:%S") if rec.check_out_timestamp else "-"
             ws_att.append([
                 rec.id,
                 sanitize_for_spreadsheet(emp.employee_id),
@@ -262,8 +262,8 @@ class ExportService:
         ).order_by(AttendanceRecord.attendance_date.desc()).all()
 
         for r in records:
-            cin = r.check_in_timestamp.astimezone(tz).strftime("%H:%M:%S") if r.check_in_timestamp else "-"
-            cout = r.check_out_timestamp.astimezone(tz).strftime("%H:%M:%S") if r.check_out_timestamp else "-"
+            cin = ensure_utc(r.check_in_timestamp).astimezone(tz).strftime("%H:%M:%S") if r.check_in_timestamp else "-"
+            cout = ensure_utc(r.check_out_timestamp).astimezone(tz).strftime("%H:%M:%S") if r.check_out_timestamp else "-"
             ws_att.append([
                 r.attendance_date.isoformat(),
                 r.attendance_classification,
@@ -339,8 +339,8 @@ class ExportService:
 
         rows = []
         for rec, emp in records:
-            cin = rec.check_in_timestamp.astimezone(tz).strftime("%H:%M:%S") if rec.check_in_timestamp else ""
-            cout = rec.check_out_timestamp.astimezone(tz).strftime("%H:%M:%S") if rec.check_out_timestamp else ""
+            cin = ensure_utc(rec.check_in_timestamp).astimezone(tz).strftime("%H:%M:%S") if rec.check_in_timestamp else ""
+            cout = ensure_utc(rec.check_out_timestamp).astimezone(tz).strftime("%H:%M:%S") if rec.check_out_timestamp else ""
             rows.append({
                 "Record ID": rec.id,
                 "Employee ID": sanitize_for_spreadsheet(emp.employee_id),

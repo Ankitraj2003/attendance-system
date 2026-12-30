@@ -1,4 +1,5 @@
 import os
+from datetime import date
 from pathlib import Path
 from typing import Optional
 from dotenv import load_dotenv
@@ -74,6 +75,11 @@ class Settings:
     LEGACY_PORTAL_TOKEN_ENABLED: bool = os.getenv("LEGACY_PORTAL_TOKEN_ENABLED", "true").strip().lower() == "true"
     COMPANY_NAME: str = os.getenv("COMPANY_NAME", "Expandit")
     COMPANY_TIMEZONE: str = os.getenv("COMPANY_TIMEZONE", "Asia/Kolkata")
+    AUTO_CHECKOUT_HOUR: int = int(os.getenv("AUTO_CHECKOUT_HOUR", "20"))
+    AUTO_CHECKOUT_MINUTE: int = int(os.getenv("AUTO_CHECKOUT_MINUTE", "0"))
+    AUTO_CHECKOUT_EFFECTIVE_DATE: date = date.fromisoformat(
+        os.getenv("AUTO_CHECKOUT_EFFECTIVE_DATE", "2026-12-19").strip()
+    )
     STORAGE_DIR: str = os.getenv("STORAGE_DIR", str(BASE_DIR / "storage" / "uploads"))
     MAX_FILE_SIZE_MB: int = int(os.getenv("MAX_FILE_SIZE_MB", "5"))
 
