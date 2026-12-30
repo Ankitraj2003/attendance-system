@@ -434,6 +434,10 @@ export const api = {
     return request<any>(`/hr/letters/${letterId}/revoke`, { method: 'POST', body: JSON.stringify({ remarks }) });
   },
 
+  async deleteLetter(letterId: number) {
+    return request<{ message: string; id: number }>(`/hr/letters/${letterId}`, { method: 'DELETE' });
+  },
+
   async downloadHrLetter(letterId: number, filename?: string) {
     return this.downloadFile(`${BASE_URL}/hr/letters/${letterId}/download`, filename || `letter_${letterId}.docx`);
   },

@@ -897,6 +897,49 @@ def revoke_letter(
     return _serialize_letter(doc)
 
 
+@router.delete("/api/hr/letters/{letter_id}")
+def delete_generated_letter(
+    letter_id: int,
+    request: Request,
+    hr_user: User = Depends(require_permission("document.issue")),
+    db: Session = Depends(get_db),
+):
+    """Remove a generated/draft/revoked letter record and its stored files."""
+    from app.models import DocumentAuditLog
+
+    doc = db.query(GeneratedDocument).filter(GeneratedDocument.id == letter_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Letter record not found.")
+
+    doc_num = doc.document_number
+    doc_type = doc.document_type
+    doc_status = doc.status
+    paths = [p for p in (doc.storage_path, getattr(doc, "pdf_storage_path", None)) if p]
+
+    db.query(DocumentAuditLog).filter(DocumentAuditLog.document_id == doc.id).delete(synchronize_session=False)
+    db.delete(doc)
+    for p in paths:
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    db.add(
+        AuditLog(
+            actor=hr_user.username,
+            actor_role=hr_user.role,
+            action="LETTER_REMOVED",
+            entity_type="GENERATED_DOCUMENT",
+            entity_id=str(letter_id),
+            reason=f"Removed {doc_status} {doc_type} ({doc_num})",
+            ip_address=get_client_ip(request),
+        )
+    )
+    db.commit()
+    return {"message": f"Removed letter {doc_num}.", "id": letter_id}
+
+
 @router.get("/api/hr/letters/{letter_id}/download")
 def hr_download_letter(
     letter_id: int,

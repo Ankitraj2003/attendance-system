@@ -745,6 +745,23 @@ export const LettersSection: React.FC = () => {
                           </button>
                         </>
                       )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`Remove letter ${l.document_number} (${l.status})?`)) return;
+                          try {
+                            setError(null);
+                            const res = await api.deleteLetter(l.id);
+                            setNotice(res.message || 'Letter removed.');
+                            await loadAll();
+                          } catch (err: any) {
+                            setError(err.message || 'Failed to remove letter');
+                          }
+                        }}
+                        className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] font-bold"
+                      >
+                        <span>Remove</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
